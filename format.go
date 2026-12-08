@@ -79,6 +79,17 @@ func writeTextReports(w io.Writer, reports []Report, useColor bool) {
 	}
 }
 
+func writeQuietReports(w io.Writer, reports []Report, useColor bool) {
+	for _, rep := range reports {
+		if rep.Error != "" {
+			fmt.Fprintf(w, "%s %s\n", rep.URL, paint("31", "ERROR: "+rep.Error, useColor))
+			continue
+		}
+		grade := paint(gradeColor(rep.Grade), rep.Grade, useColor)
+		fmt.Fprintf(w, "%s %s %d/100\n", rep.URL, grade, rep.Score)
+	}
+}
+
 func writeJSONReports(w io.Writer, reports []Report) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
