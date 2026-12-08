@@ -43,8 +43,12 @@ Download macOS / Linux tarballs from [Releases](https://github.com/rfc1180/heade
 ```sh
 headerscan https://example.com
 headerscan http://example.com https://api.example.com --min-grade B
+headerscan --file examples/urls.txt --quiet
+cat examples/urls.txt | headerscan - --min-grade B --quiet
 headerscan https://example.com --json
 ```
+
+Lines starting with `#` and blank lines are ignored when reading from `--file` or stdin (`-`). See [`examples/`](examples/) for a sample URL list and scheduled GitHub Actions workflow.
 
 ### Example output
 
@@ -70,10 +74,12 @@ https://example.com  [B 80/100]  HTTP 200
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `--file` | `""` | Read target URLs from a file (one per line; `-` for stdin) |
+| `--quiet` | `false` | Print compact one-line summary (`<url> <grade> <score>/100`) |
 | `--min-grade` | `""` | Minimum passing grade (`A+`, `A`, `B`, `C`, `D`, `F`); exits `1` if below |
 | `--timeout` | `10s` | Per-URL HTTP request timeout |
 | `--json` | `false` | Emit structured JSON output |
-| `--no-color` | `false` | Disable ANSI colors (also respects `NO_COLOR`) |
+| `--no-color` | `false` | Disable ANSI colors (also honors standard `NO_COLOR` env var) |
 | `--version` | `false` | Print version and exit |
 
 Exit codes: `0` pass, `1` request error or grade below `--min-grade`, `2` invalid usage.
