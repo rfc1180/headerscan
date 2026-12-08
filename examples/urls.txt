@@ -1,0 +1,6 @@
+# Sample target list for `headerscan --file examples/urls.txt`
+# Blank lines and lines starting with '#' are ignored.
+
+https://example.com
+https://www.rfc-editor.org
+https://github.com

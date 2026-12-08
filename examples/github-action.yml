@@ -1,0 +1,25 @@
+name: Security Headers Audit
+
+on:
+  schedule:
+    - cron: '0 8 * * 1' # Weekly on Monday at 08:00 UTC
+  workflow_dispatch:
+
+jobs:
+  headerscan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Install headerscan
+        run: go install github.com/rfc1180/headerscan@latest
+
+      - name: Audit production endpoints
+        env:
+          NO_COLOR: '1'
+        run: |
+          headerscan --file examples/urls.txt --min-grade B --quiet
