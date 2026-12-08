@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -232,5 +234,200 @@ func TestRunCLIFlagsAndExitCodes(t *testing.T) {
 	errBuf.Reset()
 	if code := run([]string{strongSrv.URL, "--min-grade", "Q"}, &out, &errBuf, strongSrv.Client()); code != 2 {
 		t.Fatalf("expected exit 2 on invalid --min-grade, got %d", code)
+	}
+}
+
+func TestReadURLs(t *testing.T) {
+	input := strings.Join([]string{
+		"",
+		"   # comment line",
+		"  https://example.com  ",
+		"# another comment",
+		"http://example.org/path#frag",
+		"   ",
+		"example.net",
+	}, "\n")
+
+	got, err := readURLs(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("readURLs error: %v", err)
+	}
+	want := []string{"https://example.com", "http://example.org/path#frag", "example.net"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d URLs (%v), want %d (%v)", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("url[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestRunFileBulkScan(t *testing.T) {
+	strongSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setStrongHeaders(w.Header())
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer strongSrv.Close()
+
+	weakSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer weakSrv.Close()
+
+	listPath := filepath.Join(t.TempDir(), "urls.txt")
+	content := "# Targets to scan\n\n" + strongSrv.URL + "\n" + weakSrv.URL + "\n"
+	if err := os.WriteFile(listPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write urls file: %v", err)
+	}
+
+	// Bulk scan with --file and --quiet.
+	var out, errBuf bytes.Buffer
+	code := runWithStdin([]string{"--file", listPath, "--quiet"}, nil, &out, &errBuf, strongSrv.Client())
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d (stderr: %s)", code, errBuf.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 quiet lines, got %d:\n%s", len(lines), out.String())
+	}
+	if lines[0] != strongSrv.URL+" A+ 100/100" {
+		t.Errorf("line 0 = %q, want %q", lines[0], strongSrv.URL+" A+ 100/100")
+	}
+	if lines[1] != weakSrv.URL+" F 10/100" {
+		t.Errorf("line 1 = %q, want %q", lines[1], weakSrv.URL+" F 10/100")
+	}
+
+	// Bulk scan with --file and --min-grade B fails because weakSrv is F.
+	out.Reset()
+	errBuf.Reset()
+	code = runWithStdin([]string{"--file", listPath, "--min-grade", "B", "--json"}, nil, &out, &errBuf, strongSrv.Client())
+	if code != 1 {
+		t.Fatalf("expected exit 1, got %d", code)
+	}
+	var reps []Report
+	if err := json.Unmarshal(out.Bytes(), &reps); err != nil || len(reps) != 2 {
+		t.Fatalf("expected 2 JSON reports, err=%v len=%d", err, len(reps))
+	}
+
+	// Missing file returns exit 2.
+	out.Reset()
+	errBuf.Reset()
+	code = runWithStdin([]string{"--file", filepath.Join(t.TempDir(), "missing.txt")}, nil, &out, &errBuf, strongSrv.Client())
+	if code != 2 {
+		t.Fatalf("expected exit 2 for missing file, got %d", code)
+	}
+	if !strings.Contains(errBuf.String(), "error:") {
+		t.Errorf("expected error message on stderr, got %q", errBuf.String())
+	}
+}
+
+func TestRunStdinBulkScan(t *testing.T) {
+	strongSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setStrongHeaders(w.Header())
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer strongSrv.Close()
+
+	// Via positional "-".
+	var out, errBuf bytes.Buffer
+	stdin := strings.NewReader("# from stdin\n" + strongSrv.URL + "\n")
+	code := runWithStdin([]string{"-", "--quiet"}, stdin, &out, &errBuf, strongSrv.Client())
+	if code != 0 {
+		t.Fatalf("expected exit 0 for positional '-', got %d (stderr: %s)", code, errBuf.String())
+	}
+	want := strongSrv.URL + " A+ 100/100\n"
+	if out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+
+	// Via "--file -".
+	out.Reset()
+	errBuf.Reset()
+	stdin = strings.NewReader(strongSrv.URL + "\n")
+	code = runWithStdin([]string{"--file", "-", "--quiet"}, stdin, &out, &errBuf, strongSrv.Client())
+	if code != 0 {
+		t.Fatalf("expected exit 0 for '--file -', got %d (stderr: %s)", code, errBuf.String())
+	}
+	if out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+
+	// Passing both "--file -" and "-" does not duplicate stdin reads.
+	out.Reset()
+	errBuf.Reset()
+	stdin = strings.NewReader(strongSrv.URL + "\n")
+	code = runWithStdin([]string{"--file", "-", "-", "--quiet"}, stdin, &out, &errBuf, strongSrv.Client())
+	if code != 0 {
+		t.Fatalf("expected exit 0 for '--file - -', got %d", code)
+	}
+	if out.String() != want {
+		t.Fatalf("expected single scan line, got %q", out.String())
+	}
+
+	// Empty stdin returns exit 2.
+	out.Reset()
+	errBuf.Reset()
+	code = runWithStdin([]string{"-"}, strings.NewReader("# only comments\n\n"), &out, &errBuf, strongSrv.Client())
+	if code != 2 {
+		t.Fatalf("expected exit 2 for empty stdin, got %d", code)
+	}
+}
+
+func TestRunQuietErrorOutput(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := runWithStdin([]string{"ftp://example.com", "--quiet"}, nil, &out, &errBuf, &http.Client{})
+	if code != 1 {
+		t.Fatalf("expected exit 1 on unsupported scheme, got %d", code)
+	}
+	if !strings.HasPrefix(out.String(), "ftp://example.com ERROR:") {
+		t.Fatalf("unexpected quiet error output: %q", out.String())
+	}
+}
+
+func TestNOColorSupport(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	if !shouldUseColor(false, true) {
+		t.Errorf("expected color enabled on TTY when NO_COLOR is empty")
+	}
+	if shouldUseColor(true, true) {
+		t.Errorf("expected color disabled when --no-color is set")
+	}
+	if shouldUseColor(false, false) {
+		t.Errorf("expected color disabled when stdout is not a TTY")
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	if shouldUseColor(false, true) {
+		t.Errorf("expected color disabled when NO_COLOR=1")
+	}
+
+	t.Setenv("NO_COLOR", "0")
+	if shouldUseColor(false, true) {
+		t.Errorf("expected color disabled when NO_COLOR is any non-empty value")
+	}
+
+	rep := Report{
+		URL:        "https://example.com",
+		StatusCode: 200,
+		Score:      100,
+		Grade:      "A+",
+		Checks: []CheckResult{
+			{Name: "HTTPS & Redirects", Status: StatusPass, Detail: "Direct HTTPS", Points: 15, MaxPts: 15},
+		},
+	}
+
+	var plain, colored bytes.Buffer
+	writeQuietReports(&plain, []Report{rep}, false)
+	if strings.Contains(plain.String(), "\033[") {
+		t.Errorf("unexpected ANSI escape in non-color quiet output: %q", plain.String())
+	}
+	if plain.String() != "https://example.com A+ 100/100\n" {
+		t.Errorf("plain quiet output = %q", plain.String())
+	}
+
+	writeQuietReports(&colored, []Report{rep}, true)
+	if !strings.Contains(colored.String(), "\033[") {
+		t.Errorf("expected ANSI escape in colored quiet output: %q", colored.String())
 	}
 }
