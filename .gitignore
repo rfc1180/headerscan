@@ -1,0 +1,4 @@
+headerscan
+*.test
+coverage.out
+dist/
